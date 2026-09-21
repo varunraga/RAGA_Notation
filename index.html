@@ -1488,6 +1488,41 @@
   </div>
 </div>
 
+<div class="quota-overlay" id="customTalaOverlay">
+  <div class="quota-modal conflict-modal">
+    <div class="quota-modal-head">
+      <div class="quota-modal-title">Custom talas</div>
+      <button class="btn small icon-btn" id="closeCustomTalaBtn"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+    </div>
+    <div class="quota-text" style="margin-bottom:10px;">
+      Reusable across every kriti, synced the same way your Raga Directory is.
+    </div>
+    <div id="customTalaExistingList"></div>
+    <div style="border-top:1px solid var(--line); margin:16px 0 14px;"></div>
+    <div class="quota-text" id="customTalaFormHeading" style="font-weight:700; margin-bottom:10px;">Add a new custom tala</div>
+    <div class="fieldwrap">
+      <label>Tala name</label>
+      <input type="text" id="customTalaName" placeholder="e.g. My Tala" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off">
+    </div>
+    <div class="fieldwrap">
+      <label>Cells (akshara count per cell, in order — one avartanam's worth)</label>
+      <div id="customTalaCellsList" style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:8px;"></div>
+      <button class="btn small" id="customTalaAddCellBtn" type="button">+ Add cell</button>
+    </div>
+    <div class="fieldwrap">
+      <label>Mid-avartanam divider ("‖")</label>
+      <select id="customTalaDividerSelect"></select>
+    </div>
+    <div class="fieldwrap">
+      <label style="display:flex; align-items:center; gap:8px; font-weight:600;"><input type="checkbox" id="customTalaKalaiCheck" style="width:16px; height:16px;"> Supports 2-Kalai (like Adi) — lets any song using this tala pick 1 or 2 Kalai individually</label>
+    </div>
+    <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:14px;">
+      <button class="btn small" id="customTalaFormCancelBtn" type="button">Clear form</button>
+      <button class="btn small primary" id="customTalaSaveBtn" type="button">Save tala</button>
+    </div>
+  </div>
+</div>
+
 <div class="quota-overlay" id="editFileDetailsOverlay">
   <div class="quota-modal conflict-modal">
     <div class="quota-modal-head">
@@ -1709,8 +1744,28 @@ const TALAS = {
    unchanged (same reference) whenever no override is set or the override matches the
    tala's default exactly, so this is a no-op for every song that never touches the
    setting. */
+// Resolves a tala id to its config, checking custom talas when it's not one of the
+// built-in ones — the single lookup point every part of the app that needs a tala's shape
+// goes through, so a custom tala behaves identically to a built-in one everywhere (Song
+// Details, import, search, the song list, etc.) without each call site needing its own
+// awareness of where the definition actually came from. A custom tala's own dividerAfter
+// of -1 (its "no mid-divider" sentinel) already works with isDividerAfterCell's existing
+// check with no further changes — no real cell index is ever -1, so nothing renders.
+function getTalaDef(talaId){
+  if(TALAS[talaId]) return TALAS[talaId];
+  const custom = customTalas.find(t => t.id === talaId);
+  if(custom){
+    return {
+      label: custom.name, rowCells: custom.rowCells, baseRowCells: custom.rowCells,
+      dividerType: 'pipe', dividerAfter: custom.dividerAfter,
+      kalaiAware: !!custom.kalaiAware,
+      aksharasPerAvartanam: custom.rowCells.reduce((a,b)=>a+b,0),
+    };
+  }
+  return TALAS.adi; // unknown/deleted tala id — safe fallback rather than a hard crash
+}
 function effectiveTalaCfg(song){
-  const base = TALAS[song.tala] || TALAS.adi;
+  const base = getTalaDef(song.tala);
   if(base.dividerType !== 'avartanam' || !base.baseRowCells) return base;
   return buildAvartanamRowCfg(base, song.avartanamsPerRow || DEFAULT_AVARTANAMS_PER_ROW);
 }
@@ -1741,7 +1796,7 @@ function buildAvartanamRowCfg(base, n){
    effectiveTalaCfg above. */
 function effectiveTalaCfgForLine(song, line, sectionCfg){
   if(!line.avartanamsPerRow) return sectionCfg;
-  const base = TALAS[song.tala] || TALAS.adi;
+  const base = getTalaDef(song.tala);
   if(base.dividerType !== 'avartanam' || !base.baseRowCells) return sectionCfg;
   return buildAvartanamRowCfg(base, line.avartanamsPerRow);
 }
@@ -2563,6 +2618,21 @@ function driveBackoffDelay(attempt){
    token is deliberately NOT cleared before attempting the refresh — only
    if the refresh itself fails — so a successful refresh never looks like
    "no token existed a moment ago" to anything else watching driveAccessToken. */
+// Pulls the actual reason out of a failed Drive API response instead of just its bare
+// HTTP status — Drive's error bodies carry a specific reason code (storageQuotaExceeded,
+// insufficientFilePermissions, userRateLimitExceeded, etc.) that a plain "403" throws away
+// entirely, leaving neither the user nor anyone debugging this any way to tell "your Drive
+// is full" apart from "this app lost permission to this file" apart from "you're just
+// being rate-limited, try again." Cloned so this can inspect the body without consuming it
+// for whatever already reads the response elsewhere.
+async function driveErrorDetail(r){
+  try{
+    const j = await r.clone().json();
+    return { reason: j?.error?.errors?.[0]?.reason || j?.error?.status, message: j?.error?.message };
+  }catch(e){
+    return {};
+  }
+}
 async function driveFetch(url, opts){
   const maxAttempts = 4;
   for(let attempt=0; attempt<maxAttempts; attempt++){
@@ -2584,11 +2654,26 @@ async function driveFetch(url, opts){
       updateSyncButton();
       throw new Error('drive auth expired');
     }
+    // A 403 is sometimes genuine per-user rate limiting — Drive's API has historically used
+    // 403 for this rather than 429 — and that specific case is exactly as transient/worth
+    // retrying with backoff as an actual 429 is. Every OTHER 403 reason (storage full,
+    // permission lost on this specific file, etc.) won't be fixed by retrying, so those are
+    // surfaced immediately instead, with whatever real reason Drive gave attached.
+    if(r.status === 403){
+      const detail = await driveErrorDetail(r);
+      const transient = detail.reason === 'rateLimitExceeded' || detail.reason === 'userRateLimitExceeded';
+      if(transient && attempt < maxAttempts - 1){ await sleep(driveBackoffDelay(attempt)); continue; }
+      throw new Error('drive http 403' + (detail.reason ? ' (' + detail.reason + ')' : '') + (detail.message ? ': ' + detail.message : ''));
+    }
     if(r.status === 429 || (r.status >= 500 && r.status < 600)){
       if(attempt < maxAttempts - 1){ await sleep(driveBackoffDelay(attempt)); continue; }
-      throw new Error('drive http ' + r.status);
+      const detail = await driveErrorDetail(r);
+      throw new Error('drive http ' + r.status + (detail.message ? ': ' + detail.message : ''));
     }
-    if(!r.ok) throw new Error('drive http ' + r.status);
+    if(!r.ok){
+      const detail = await driveErrorDetail(r);
+      throw new Error('drive http ' + r.status + (detail.message ? ': ' + detail.message : ''));
+    }
     return r;
   }
 }
@@ -2886,6 +2971,17 @@ function setDriveLibraryModifiedTime(t){
    miss meant a real conflict could sit unresolved indefinitely, which is
    functionally indistinguishable from "my data isn't syncing between
    devices" even though the data itself was never actually lost. */
+// Maps the handful of Drive error reasons worth explaining specifically into something
+// actionable, rather than a bare "Sync failed" that gives no hint whether trying again will
+// even help. Returns null for anything not specifically recognized, so the caller's own
+// generic fallback message still covers everything else.
+function friendlyDriveErrorMessage(e){
+  const msg = (e && e.message) || '';
+  if(/storageQuotaExceeded/.test(msg)) return 'Your Google Drive storage is full — free up space, then try syncing again';
+  if(/insufficientFilePermissions|appNotAuthorizedToFile/.test(msg)) return 'Google Drive says this app no longer has permission to update that file — try disconnecting and reconnecting Drive from the Sync button';
+  if(/^drive http 403/.test(msg)) return 'Google Drive declined the request (403)' + (msg.length > 14 ? ' — ' + msg.slice(14).trim() : '');
+  return null;
+}
 async function syncLibraryToDrive(auto){
   if(!driveAccessToken){
     if(!auto) connectDrive(true); // explicit Sync click while disconnected — interactive
@@ -2929,6 +3025,7 @@ async function syncLibraryToDrive(auto){
       library = payload.library;
       tombstones = payload.tombstones;
       if(payload.ragaDatabase !== null) ragaDatabase = payload.ragaDatabase;
+      if(payload.customTalas !== null) customTalas = payload.customTalas;
       // A brand-new device (this is what silent-adopt means) has no theme preference of its
       // own yet to protect, so it's safe — and expected — to pick up whatever this Drive
       // account already uses elsewhere.
@@ -2978,7 +3075,8 @@ async function syncLibraryToDrive(auto){
   }catch(e){
     console.error('[drive sync] failed:', e);
     if(!auto){
-      showToast(e.message === 'drive auth expired' ? 'Drive session expired — click Sync to reconnect' : 'Sync failed — will retry on next edit');
+      const friendly = friendlyDriveErrorMessage(e);
+      showToast(e.message === 'drive auth expired' ? 'Drive session expired — click Sync to reconnect' : (friendly || 'Sync failed — will retry on next edit'));
     }
   } finally {
     driveSyncInFlight = false;
@@ -3023,7 +3121,7 @@ async function openConflictModal(){
       driveDownloadLibraryJSON(),
       driveFetch(`https://www.googleapis.com/drive/v3/files/${driveLibraryFileId}?fields=md5Checksum`).then(r=>r.json()),
     ]);
-    driveConflictRemote = { library: remotePayload.library, tombstones: remotePayload.tombstones, ragaDatabase: remotePayload.ragaDatabase, theme: remotePayload.theme, notationTheme: remotePayload.notationTheme, checksum: metaRes.md5Checksum };
+    driveConflictRemote = { library: remotePayload.library, tombstones: remotePayload.tombstones, ragaDatabase: remotePayload.ragaDatabase, customTalas: remotePayload.customTalas, theme: remotePayload.theme, notationTheme: remotePayload.notationTheme, checksum: metaRes.md5Checksum };
     const localCount = library.length, remoteCount = remotePayload.library.length;
     body.innerHTML = `
       <div class="quota-text" style="margin-bottom:14px;">
@@ -3116,15 +3214,33 @@ function mergeRagaDatabases(localDb, remoteDb){
   });
   return { merged, added };
 }
+/* Custom talas can't be merged by name the way raga entries are — a song's own .tala field
+   references one by its id, not its name, so collapsing two same-named-but-different-id
+   entries into one (as a name-based merge would) risks leaving some song's tala reference
+   pointing at an id that no longer exists after the merge. Unions by id instead: two
+   custom talas with the same name but different ids both survive as separate entries
+   (a little untidy, but never destructive), while the same id present on both sides is
+   naturally deduplicated. */
+function mergeCustomTalas(localTalas, remoteTalas){
+  if(!remoteTalas) return { merged: localTalas, added: 0 };
+  const localIds = new Set(localTalas.map(t => t.id));
+  let added = 0;
+  const merged = localTalas.slice();
+  remoteTalas.forEach(t=>{
+    if(t.id && !localIds.has(t.id)){ merged.push(t); localIds.add(t.id); added++; }
+  });
+  return { merged, added };
+}
 
 async function resolveDriveConflict(choice){
   const remote = driveConflictRemote;
   if(!remote) return;
-  let ragaAdded = 0;
+  let ragaAdded = 0, talasAdded = 0;
   if(choice === 'use-drive'){
     library = remote.library;
     tombstones = remote.tombstones || [];
     if(remote.ragaDatabase !== null && remote.ragaDatabase !== undefined) ragaDatabase = remote.ragaDatabase;
+    if(remote.customTalas !== null && remote.customTalas !== undefined) customTalas = remote.customTalas;
     // "Use Drive's version" is explicitly "give me everything from Drive" — theme included,
     // unlike Merge/Keep Local below, which are about combining or keeping DATA and
     // deliberately leave this device's own display preference alone.
@@ -3141,11 +3257,14 @@ async function resolveDriveConflict(choice){
     const ragaResult = mergeRagaDatabases(ragaDatabase, remote.ragaDatabase);
     ragaDatabase = ragaResult.merged;
     ragaAdded = ragaResult.added;
-    showToast(`Merged — ${added} added, ${updated} updated${removed ? `, ${removed} removed` : ''}${ragaAdded ? `, ${ragaAdded} raga${ragaAdded===1?'':'s'} added` : ''}`);
+    const talaResult = mergeCustomTalas(customTalas, remote.customTalas);
+    customTalas = talaResult.merged;
+    talasAdded = talaResult.added;
+    showToast(`Merged — ${added} added, ${updated} updated${removed ? `, ${removed} removed` : ''}${ragaAdded ? `, ${ragaAdded} raga${ragaAdded===1?'':'s'} added` : ''}${talasAdded ? `, ${talasAdded} custom tala${talasAdded===1?'':'s'} added` : ''}`);
   } else if(choice === 'keep-local'){
     showToast('Keeping this browser\u2019s version');
   }
-  // 'keep-local': library, tombstones, and ragaDatabase are left exactly as-is; the push below overwrites Drive with them.
+  // 'keep-local': library, tombstones, ragaDatabase, and customTalas are left exactly as-is; the push below overwrites Drive with them.
 
   try{ localStorage.setItem(LOCAL_STORAGE_KEY, serializeLibraryPayload()); }catch(e){}
   setDriveDirtyCount(0);
@@ -3259,6 +3378,165 @@ function applyLineRowWidth(){
   closeLineRowWidthModal();
   queueSave();
   renderSections();
+}
+
+/* ===================== Custom talas ===================== */
+// The HTML for every custom tala's own <option>, plus a special "+ Add custom tala…" entry
+// at the end — appended to every tala <select> in the app (Song Details, import review, the
+// pre-import "which tala" picker) so creating one is available from wherever you'd normally
+// just pick a tala, not a separate settings screen you have to already know to look for.
+function customTalaOptionsHTML(selectedTala){
+  let html = '';
+  if(customTalas.length){
+    html += '<optgroup label="Custom talas">' + customTalas.map(t=>
+      `<option value="${escapeHtml(t.id)}" ${selectedTala===t.id?'selected':''}>${escapeHtml(t.name)} (${t.rowCells.reduce((a,b)=>a+b,0)}/avartanam)</option>`
+    ).join('') + '</optgroup>';
+  }
+  html += '<option value="__add_custom_tala__">+ Add custom tala\u2026</option>';
+  return html;
+}
+// Refreshes just the custom-tala portion of an already-built <select> — used right after
+// saving a new one from inside the manager modal, so the dropdown that opened the manager
+// can immediately offer (and select) it without needing a full rebuild of everything else
+// already in that select.
+function populateCustomTalaOptionsInto(selectEl){
+  if(!selectEl) return;
+  Array.from(selectEl.querySelectorAll('optgroup[label="Custom talas"], option[value="__add_custom_tala__"]')).forEach(el=>el.remove());
+  selectEl.insertAdjacentHTML('beforeend', customTalaOptionsHTML());
+}
+let customTalaFormCells = [4];
+let customTalaEditingId = null; // null = the form is building a new tala; an id = editing that existing one
+let customTalaReturnSelect = null; // the <select> that opened this modal via "+ Add custom tala…", if any — auto-selected with the new tala on save, then the modal closes itself
+function renderCustomTalaCellsUI(){
+  const list = document.getElementById('customTalaCellsList');
+  list.innerHTML = customTalaFormCells.map((val, i) => `
+    <div style="display:flex; align-items:center; gap:4px; border:1px solid var(--line); border-radius:var(--radius-sm); padding:4px 6px;">
+      <input type="number" min="1" max="99" value="${val}" data-cell-idx="${i}" style="width:48px; border:none; background:transparent; font-family:'Courier Prime',monospace; font-weight:700; text-align:center; color:var(--ink);">
+      <button type="button" data-remove-cell="${i}" title="Remove this cell" style="border:none; background:none; cursor:pointer; color:var(--warn); font-weight:800; line-height:1; padding:0 2px; font-size:15px;">\u00d7</button>
+    </div>
+  `).join('');
+  list.querySelectorAll('[data-cell-idx]').forEach(inp=>{
+    inp.oninput = e=>{
+      const idx = Number(e.target.dataset.cellIdx);
+      customTalaFormCells[idx] = Math.max(1, Math.min(99, Number(e.target.value) || 1));
+    };
+  });
+  list.querySelectorAll('[data-remove-cell]').forEach(btn=>{
+    btn.onclick = ()=>{
+      if(customTalaFormCells.length <= 1){ showToast('A tala needs at least 1 cell'); return; }
+      customTalaFormCells.splice(Number(btn.dataset.removeCell), 1);
+      renderCustomTalaCellsUI();
+      renderCustomTalaDividerOptions();
+    };
+  });
+}
+function renderCustomTalaDividerOptions(){
+  const sel = document.getElementById('customTalaDividerSelect');
+  const prevValue = sel.value;
+  let opts = '<option value="-1">No mid-divider</option>';
+  for(let i = 0; i < customTalaFormCells.length - 1; i++) opts += `<option value="${i}">After cell ${i+1}</option>`;
+  sel.innerHTML = opts;
+  sel.value = Array.from(sel.options).some(o=>o.value===prevValue) ? prevValue : '-1';
+}
+function resetCustomTalaForm(){
+  customTalaEditingId = null;
+  customTalaFormCells = [4];
+  document.getElementById('customTalaName').value = '';
+  document.getElementById('customTalaKalaiCheck').checked = false;
+  document.getElementById('customTalaFormHeading').textContent = 'Add a new custom tala';
+  renderCustomTalaCellsUI();
+  renderCustomTalaDividerOptions();
+}
+function loadCustomTalaIntoForm(id){
+  const t = customTalas.find(x=>x.id===id);
+  if(!t) return;
+  customTalaEditingId = id;
+  customTalaFormCells = t.rowCells.slice();
+  document.getElementById('customTalaName').value = t.name;
+  document.getElementById('customTalaKalaiCheck').checked = !!t.kalaiAware;
+  document.getElementById('customTalaFormHeading').textContent = `Editing "${t.name}"`;
+  renderCustomTalaCellsUI();
+  renderCustomTalaDividerOptions();
+  document.getElementById('customTalaDividerSelect').value = String(t.dividerAfter);
+}
+function renderCustomTalaExistingList(){
+  const host = document.getElementById('customTalaExistingList');
+  if(!customTalas.length){
+    host.innerHTML = '<div class="quota-text" style="color:var(--ink-soft);">No custom talas yet — add one below.</div>';
+    return;
+  }
+  host.innerHTML = customTalas.map(t=>{
+    const inUse = library.filter(s=>s.tala===t.id).length;
+    return `<div class="check-issue" style="cursor:default; align-items:center;">
+      <div style="flex:1;">
+        <div style="font-weight:700;">${escapeHtml(t.name)}</div>
+        <div class="issue-loc">${t.rowCells.join(', ')} aksharas/cell${t.kalaiAware ? ' \u00b7 2-Kalai capable' : ''}${inUse ? ` \u00b7 used by ${inUse} kriti${inUse===1?'':'s'}` : ''}</div>
+      </div>
+      <button class="btn small" data-edit-tala="${t.id}" type="button">Edit</button>
+      <button class="btn small danger" data-delete-tala="${t.id}" type="button">Delete</button>
+    </div>`;
+  }).join('');
+  host.querySelectorAll('[data-edit-tala]').forEach(btn=> btn.onclick = ()=> loadCustomTalaIntoForm(btn.dataset.editTala));
+  host.querySelectorAll('[data-delete-tala]').forEach(btn=> btn.onclick = ()=> deleteCustomTalaById(btn.dataset.deleteTala));
+}
+function deleteCustomTalaById(id){
+  const t = customTalas.find(x=>x.id===id);
+  if(!t) return;
+  // Blocked, not just warned — deleting a tala still referenced by an existing kriti would
+  // leave that song's .tala pointing at nothing, silently falling back to Adi's own row
+  // shape (getTalaDef's fallback) with no clear explanation of why its grid just changed.
+  const usingSongs = library.filter(s=>s.tala===id);
+  if(usingSongs.length){
+    const names = usingSongs.slice(0,3).map(s=>s.title||'Untitled').join(', ');
+    const extra = usingSongs.length > 3 ? ` and ${usingSongs.length-3} more` : '';
+    showToast(`Can\u2019t delete "${t.name}" \u2014 still used by: ${names}${extra}`);
+    return;
+  }
+  if(!confirm(`Delete the custom tala "${t.name}"? This can\u2019t be undone.`)) return;
+  customTalas = customTalas.filter(x=>x.id!==id);
+  persist();
+  if(customTalaEditingId === id) resetCustomTalaForm();
+  renderCustomTalaExistingList();
+}
+function saveCustomTalaFromForm(){
+  const name = document.getElementById('customTalaName').value.trim();
+  if(!name){ showToast('Give this tala a name first'); return; }
+  const dividerAfter = Number(document.getElementById('customTalaDividerSelect').value);
+  const kalaiAware = document.getElementById('customTalaKalaiCheck').checked;
+  const rowCells = customTalaFormCells.slice();
+  let savedId;
+  if(customTalaEditingId){
+    const existing = customTalas.find(x=>x.id===customTalaEditingId);
+    if(existing){ existing.name = name; existing.rowCells = rowCells; existing.dividerAfter = dividerAfter; existing.kalaiAware = kalaiAware; }
+    savedId = customTalaEditingId;
+  } else {
+    savedId = 'custom_' + uid();
+    customTalas.push({ id: savedId, name, rowCells, dividerAfter, kalaiAware });
+  }
+  persist();
+  renderCustomTalaExistingList();
+  resetCustomTalaForm();
+  showToast(`Saved "${name}"`);
+  if(customTalaReturnSelect){
+    // Opened from a specific tala dropdown — populate that dropdown's own custom-tala
+    // options, select the one just saved, and let its own onchange handler take it from
+    // there exactly as if this had been picked normally, then close this modal so the
+    // person lands right back where they were instead of an extra manual step.
+    populateCustomTalaOptionsInto(customTalaReturnSelect);
+    customTalaReturnSelect.value = savedId;
+    customTalaReturnSelect.dispatchEvent(new Event('change'));
+    closeCustomTalaManager();
+  }
+}
+function openCustomTalaManager(returnToSelectEl){
+  customTalaReturnSelect = returnToSelectEl || null;
+  resetCustomTalaForm();
+  renderCustomTalaExistingList();
+  document.getElementById('customTalaOverlay').classList.add('show');
+}
+function closeCustomTalaManager(){
+  document.getElementById('customTalaOverlay').classList.remove('show');
+  customTalaReturnSelect = null;
 }
 
 /* Multi-line select / move / cut / copy / paste — lets several lines (each one's full
@@ -3486,9 +3764,10 @@ function sectionsForForm(form, cfg, kalai){
   return [ blankSection('Pallavi', cfg, kalai, true), blankSection('Anupallavi', cfg, kalai, false), blankSection('Charanam', cfg, kalai, false) ];
 }
 function newSong(tala, kalai, form){
-  tala = tala && TALAS[tala] ? tala : 'adi';
-  kalai = (kalai === 2 && TALAS[tala].kalaiAware) ? 2 : 1;
-  const cfg = TALAS[tala];
+  const isKnown = tala && (TALAS[tala] || customTalas.some(t => t.id === tala));
+  tala = isKnown ? tala : 'adi';
+  const cfg = getTalaDef(tala);
+  kalai = (kalai === 2 && cfg.kalaiAware) ? 2 : 1;
   return {
     id: uid(),
     title: 'Untitled Kriti',
@@ -3553,23 +3832,24 @@ const LOCAL_STORAGE_KEY = 'kriti-notation-studio.library';
    that distinction to decide whether to fall back to old standalone storage. */
 function serializeLibraryPayload(){
   return JSON.stringify({
-    library, tombstones, ragaDatabase,
+    library, tombstones, ragaDatabase, customTalas,
     theme: localStorage.getItem('kriti-theme') || 'light',
     notationTheme: localStorage.getItem('kriti-notation-theme') || 'default',
   });
 }
 function parseLibraryPayload(text){
   const parsed = JSON.parse(text);
-  if(Array.isArray(parsed)) return { library: parsed, tombstones: [], ragaDatabase: null, theme: null, notationTheme: null };
+  if(Array.isArray(parsed)) return { library: parsed, tombstones: [], ragaDatabase: null, customTalas: null, theme: null, notationTheme: null };
   return {
     library: parsed.library || [], tombstones: parsed.tombstones || [], ragaDatabase: parsed.ragaDatabase || null,
+    customTalas: parsed.customTalas || null,
     theme: parsed.theme || null, notationTheme: parsed.notationTheme || null,
   };
 }
 async function loadLibrary(){
   try{
     const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-    const payload = raw ? parseLibraryPayload(raw) : { library: [], tombstones: [], ragaDatabase: null };
+    const payload = raw ? parseLibraryPayload(raw) : { library: [], tombstones: [], ragaDatabase: null, customTalas: null };
     library = payload.library;
     tombstones = payload.tombstones;
     if(payload.ragaDatabase !== null){
@@ -3583,7 +3863,10 @@ async function loadLibrary(){
         ragaDatabase = oldRaw ? JSON.parse(oldRaw) : [];
       }catch(e2){ ragaDatabase = []; }
     }
-  }catch(e){ library = []; tombstones = []; ragaDatabase = []; }
+    // No legacy standalone key to migrate from here — custom talas never existed before
+    // this payload shape, so a genuinely missing value just means none exist yet.
+    customTalas = payload.customTalas !== null ? payload.customTalas : [];
+  }catch(e){ library = []; tombstones = []; ragaDatabase = []; customTalas = []; }
   library.forEach(s=>{
     if(s.kalai === undefined) s.kalai = 1;
     if(s.melakarta === undefined) s.melakarta = '';
@@ -3703,6 +3986,13 @@ function searchComposerDatabase(query){
 const RAGA_DB_KEY = 'kriti-notation-studio.ragaDatabase'; // old standalone key — read once by
   // loadLibrary's migration fallback above; no longer written to going forward.
 let ragaDatabase = []; // [{name, melakarta, arohanam, avarohanam}, ...]
+// [{id, name, rowCells, dividerAfter, kalaiAware}, ...] — user-defined talas, reusable
+// across kritis and synced through Drive the same way the Raga Directory is. id is a
+// generated string (never the tala's own name) since a song's own .tala field references
+// one of these by id — see mergeCustomTalas above for why that distinction matters for
+// merging. dividerAfter is the cell index the mid-avartanam "|" divider goes after, or -1
+// for no mid-divider at all (matching how the built-in talas' own dividerAfter works).
+let customTalas = [];
 function saveRagaDatabase(){
   // Now travels through the exact same sync system as the kriti library (see
   // serializeLibraryPayload) — this used to only ever write to this device's own
@@ -4028,7 +4318,7 @@ function populateFilterOptions(){
 
   const talasInUse = [...new Set(library.map(s=>s.tala).filter(Boolean))];
   talaSel.innerHTML = '<option value="">All talas</option>' +
-    talasInUse.map(t=>`<option value="${escapeHtml(t)}">${escapeHtml(TALAS[t]?.label || t)}</option>`).join('');
+    talasInUse.map(t=>`<option value="${escapeHtml(t)}">${escapeHtml(getTalaDef(t)?.label || t)}</option>`).join('');
   talaSel.value = talasInUse.includes(prevTala) ? prevTala : '';
 
   const ragasInUse = [...new Set(library.map(s=>(s.raga||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
@@ -4089,7 +4379,7 @@ function talaAccentColor(tala){ return TALA_ACCENT_COLORS[tala] || 'var(--line)'
    the slow part for a very large library, caching this per song (invalidated
    on edit) would be the next step rather than rethinking the search itself. */
 function songSearchHaystack(song){
-  const parts = [song.title, song.raga, song.composer, TALAS[song.tala]?.label || song.tala];
+  const parts = [song.title, song.raga, song.composer, getTalaDef(song.tala)?.label || song.tala];
   (song.sections || []).forEach(sec=>{
     const plain = (sec.sahitya || '').trim();
     if(plain){ parts.push(plain); return; }
@@ -4142,7 +4432,7 @@ function renderSongList(){
     el.className = 'song-item' + (s.id===currentId ? ' active' : '');
     el.style.borderLeft = `4px solid ${talaAccentColor(s.tala)}`;
     const snippet = songPreviewSnippet(s);
-    el.innerHTML = `<div class="col-left"><div class="t">${escapeHtml(s.title||'Untitled')}</div>${snippet ? `<div class="snippet">${escapeHtml(snippet)}</div>` : ''}</div><div class="m"><div>${escapeHtml(s.raga||'—')} · ${TALAS[s.tala]?.label||s.tala}</div>${s.composer ? `<div class="composer">${escapeHtml(s.composer)}</div>` : ''}</div><svg class="card-chevron" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4l6 6-6 6"/></svg>`;
+    el.innerHTML = `<div class="col-left"><div class="t">${escapeHtml(s.title||'Untitled')}</div>${snippet ? `<div class="snippet">${escapeHtml(snippet)}</div>` : ''}</div><div class="m"><div>${escapeHtml(s.raga||'—')} · ${getTalaDef(s.tala)?.label||s.tala}</div>${s.composer ? `<div class="composer">${escapeHtml(s.composer)}</div>` : ''}</div><svg class="card-chevron" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4l6 6-6 6"/></svg>`;
     el.onclick = ()=>{ currentId = s.id; currentView = 'editor'; pushAppHistoryState(); renderAll(); };
     list.appendChild(el);
   });
@@ -6636,11 +6926,11 @@ function assembleImportedSong(fileResult, opts){
   // specifically to make akshara-per-cell counting reliable even when the
   // source is missing a recognizable "Talam: ..." line, or states it in a
   // format the parser doesn't catch.
-  let cfg = opts.forcedTala ? (TALAS[opts.forcedTala] || TALAS.adi) : TALAS.adi;
+  let cfg;
   if(opts.forcedTala) song.tala = opts.forcedTala;
   if(opts.forcedKalai) song.kalai = opts.forcedKalai;
   if(opts.forcedAvartanamsPerRow) song.avartanamsPerRow = opts.forcedAvartanamsPerRow;
-  cfg = effectiveTalaCfg(song);
+  cfg = effectiveTalaCfg(song); // custom-tala-aware — resolves opts.forcedTala whether it's a built-in tala id or a custom one
   let currentSection = null;
   let mode = 'preamble'; // preamble -> section-start -> prose -> (swara triggers) awaiting-sahitya -> prose
   let pendingSwara = null;
@@ -8424,16 +8714,17 @@ function renderMain(){
           <label>Talam</label>
           <select id="f_tala">
             ${Object.entries(TALAS).map(([k,v])=>`<option value="${k}" ${song.tala===k?'selected':''}>${v.label} (${v.aksharasPerAvartanam}/avartanam)</option>`).join('')}
+            ${customTalaOptionsHTML(song.tala)}
           </select>
         </div>
-        <div class="fieldwrap" id="kalaiWrap" style="${TALAS[song.tala].kalaiAware?'':'display:none;'}">
-          <label>Kalai (Adi only)</label>
+        <div class="fieldwrap" id="kalaiWrap" style="${getTalaDef(song.tala).kalaiAware?'':'display:none;'}">
+          <label>Kalai</label>
           <select id="f_kalai">
             <option value="1" ${song.kalai===1?'selected':''}>1 kalai (32/row)</option>
             <option value="2" ${song.kalai===2?'selected':''}>2 kalai (64 total, shown as 2 rows of 32)</option>
           </select>
         </div>
-        <div class="fieldwrap" id="avartRowWrap" style="${TALAS[song.tala].dividerType==='avartanam'?'':'display:none;'}">
+        <div class="fieldwrap" id="avartRowWrap" style="${getTalaDef(song.tala).dividerType==='avartanam'?'':'display:none;'}">
           <label title="Applies to new lines and sections added from here on — existing lines already on the page keep their current row width until you rebuild them">Avartanams per row</label>
           <select id="f_avartRow">
             ${[1,2,3,4].map(n=>`<option value="${n}" ${(song.avartanamsPerRow||DEFAULT_AVARTANAMS_PER_ROW)===n?'selected':''}>${n} per row${n===DEFAULT_AVARTANAMS_PER_ROW?' (default)':''}</option>`).join('')}
@@ -8551,13 +8842,18 @@ function renderMain(){
   document.getElementById('f_ava').oninput = e=>{ song.avarohanam=e.target.value; queueSave(); rescanRagaScale(); renderVariantDefaultsUI(); rescanVariantBadges(); };
   renderVariantDefaultsUI();
   document.getElementById('f_tala').onchange = e=>{
+    if(e.target.value === '__add_custom_tala__'){
+      e.target.value = song.tala; // snap back to the current real selection rather than leaving the special option showing
+      openCustomTalaManager(e.target);
+      return;
+    }
     song.tala = e.target.value;
-    document.getElementById('kalaiWrap').style.display = TALAS[song.tala].kalaiAware ? '' : 'none';
+    document.getElementById('kalaiWrap').style.display = getTalaDef(song.tala).kalaiAware ? '' : 'none';
     // A previously-set avartanams-per-row override doesn't carry meaning across a tala
     // switch (a different tala has an entirely different row structure) — reset to that
     // new tala's own default rather than silently keeping a number chosen for the old one.
     song.avartanamsPerRow = null;
-    document.getElementById('avartRowWrap').style.display = TALAS[song.tala].dividerType === 'avartanam' ? '' : 'none';
+    document.getElementById('avartRowWrap').style.display = getTalaDef(song.tala).dividerType === 'avartanam' ? '' : 'none';
     queueSave(); renderMain();
   };
   const kalaiEl = document.getElementById('f_kalai');
@@ -9772,7 +10068,8 @@ async function exportDocxToDrive(song){
     showToast('Exported to Google Drive ✓');
   }catch(e){
     console.error('[drive docx export] failed:', e);
-    showToast('Could not export to Drive — see console for details');
+    const friendly = friendlyDriveErrorMessage(e);
+    showToast(friendly || 'Could not export to Drive — see console for details');
   } finally {
     driveDocxExportInFlight = false;
   }
@@ -10017,9 +10314,10 @@ function renderImportPreviewBody(){
             }
             return opts;
           }).join('')}
+          ${customTalaOptionsHTML(song.tala)}
         </select>
       </div>
-      <div class="fieldwrap" id="ipAvartRowWrap" style="${(TALAS[song.tala]||{}).dividerType==='avartanam'?'':'display:none;'}">
+      <div class="fieldwrap" id="ipAvartRowWrap" style="${getTalaDef(song.tala).dividerType==='avartanam'?'':'display:none;'}">
         <label>Avartanams per row</label>
         <select id="ipAvartRow">
           ${[1,2,3,4].map(n=>`<option value="${n}" ${(song.avartanamsPerRow||DEFAULT_AVARTANAMS_PER_ROW)===n?'selected':''}>${n} per row${n===DEFAULT_AVARTANAMS_PER_ROW?' (default)':''}</option>`).join('')}
@@ -10063,6 +10361,11 @@ function renderImportPreviewBody(){
   document.getElementById('ipArohanam').oninput = e => { song.arohanam = e.target.value; };
   document.getElementById('ipAvarohanam').oninput = e => { song.avarohanam = e.target.value; };
   document.getElementById('ipTala').onchange = e => {
+    if(e.target.value === '__add_custom_tala__'){
+      e.target.value = importPendingResult.forcedTala || importPendingResult.song.tala; // snap back rather than leaving the special option showing
+      openCustomTalaManager(e.target);
+      return;
+    }
     const rawValue = e.target.value;
     let newTala = rawValue, newKalai = null;
     if(rawValue === 'adi_2kalai'){ newTala = 'adi'; newKalai = 2; }
@@ -10612,6 +10915,15 @@ document.getElementById('closeSplitSectionBtn').onclick = document.getElementByI
 document.getElementById('splitSectionSubmitBtn').onclick = applySplitSection;
 document.getElementById('closeLineRowWidthBtn').onclick = document.getElementById('lineRowWidthCancelBtn').onclick = closeLineRowWidthModal;
 document.getElementById('lineRowWidthSubmitBtn').onclick = applyLineRowWidth;
+document.getElementById('closeCustomTalaBtn').onclick = closeCustomTalaManager;
+document.getElementById('customTalaFormCancelBtn').onclick = resetCustomTalaForm;
+document.getElementById('customTalaSaveBtn').onclick = saveCustomTalaFromForm;
+document.getElementById('customTalaAddCellBtn').onclick = ()=>{
+  if(customTalaFormCells.length >= 16){ showToast('That\u2019s a lot of cells \u2014 16 is the limit here'); return; }
+  customTalaFormCells.push(4);
+  renderCustomTalaCellsUI();
+  renderCustomTalaDividerOptions();
+};
 document.getElementById('lineSelMoveUpBtn').onclick = ()=> moveSelectedLines(-1);
 document.getElementById('lineSelMoveDownBtn').onclick = ()=> moveSelectedLines(1);
 document.getElementById('lineSelCutBtn').onclick = cutSelectedLines;
@@ -10801,6 +11113,7 @@ document.getElementById('quotaOverlay').addEventListener('click', e=>{
 // silently pick one on the user's behalf.
 const ESCAPE_CLOSEABLE_OVERLAYS = [
   ['checkKritiOverlay', 'closeCheckKritiBtn'],
+  ['customTalaOverlay', 'closeCustomTalaBtn'],
   ['docxChoiceOverlay', 'closeDocxChoiceBtn'],
   ['editFileDetailsOverlay', 'closeEditFileDetailsBtn'],
   ['fileViewerOverlay', 'closeFileViewerBtn'],
@@ -10894,9 +11207,16 @@ function attemptAutoConnectDrive(retriesLeft){
         sel.appendChild(opt2kalai);
       }
     });
+    sel.insertAdjacentHTML('beforeend', customTalaOptionsHTML());
+    sel.onchange = e=>{
+      if(e.target.value === '__add_custom_tala__'){
+        e.target.value = ''; // reset off the special option before opening the manager, so the dropdown doesn't look like it's stuck on it if the manager gets cancelled
+        openCustomTalaManager(e.target);
+      }
+    };
   }
+  await loadLibrary(); // must run before populateTalaSelect below — customTalas isn't loaded from storage until this resolves, and the pre-import tala picker needs it populated the first time it's built, not just on a later re-render
   populateTalaSelect(document.getElementById('importTalaSelect'));
-  await loadLibrary();
   driveLastSyncedLibraryJSON = JSON.stringify(library); // baseline: "have I changed anything
     // locally this session" is judged from this exact loaded state onward.
   if(library.length) currentId = library[0].id;
