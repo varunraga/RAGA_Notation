@@ -2165,6 +2165,13 @@ let currentView = 'dashboard'; // 'dashboard' (spacious library browser) or 'edi
    click needed for that part. */
 const DRIVE_CLIENT_ID = '1039896529971-206omvkrp0er16kl5lisfns5tu7jhe5r.apps.googleusercontent.com';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+// Always go straight to this one Google account rather than showing an
+// account chooser — this app only ever syncs with this single account, so
+// there's nothing to pick between. Passed both at token-client init (covers
+// every requestAccessToken() call made from it, silent or interactive) and
+// per-request below, belt-and-suspenders per Google's own docs for which of
+// the two actually takes effect across browsers.
+const DRIVE_LOGIN_HINT = 'musiccloudraga@gmail.com';
 const DRIVE_FOLDER_NAME = 'Kriti Notation Studio';
 const DRIVE_FOLDER_ID_KEY = 'kriti-notation-studio.driveFolderId';
 const DRIVE_LIBRARY_FILE_ID_KEY = 'kriti-notation-studio.driveLibraryFileId';
@@ -2173,6 +2180,15 @@ const DRIVE_LAST_SYNCED_KEY = 'kriti-notation-studio.driveLastSyncedAt';
 const DRIVE_DIRTY_COUNT_KEY = 'kriti-notation-studio.driveDirtyCount';
 const DRIVE_LIBRARY_MODIFIED_KEY = 'kriti-notation-studio.driveLibraryModifiedTime';
 const DRIVE_LIBRARY_CHECKSUM_KEY = 'kriti-notation-studio.driveLibraryChecksum';
+// Cached access token, persisted across reloads so most app opens don't need
+// to ask Google at all. DRIVE_TOKEN_EXPIRES_KEY stores expires_in minus a
+// 2-minute safety margin (not the raw value Google returned) — see the
+// token-client callback below, where it's computed.
+const DRIVE_TOKEN_KEY = 'kriti-notation-studio.driveAccessToken';
+const DRIVE_TOKEN_EXPIRES_KEY = 'kriti-notation-studio.driveTokenExpiresAt';
+// A cached token is only reused if at least this much validity remains;
+// otherwise the app asks Google for a fresh one (silently, via prompt:'').
+const DRIVE_TOKEN_MIN_REMAINING_MS = 5*60*1000;
 let driveTokenClient = null;
 let driveAccessToken = null;
 let driveConnectAttemptWasInteractive = false; // tracks whether the CURRENT in-flight
@@ -2232,6 +2248,20 @@ try{ const ts = localStorage.getItem(DRIVE_LAST_SYNCED_KEY); if(ts) driveLastSyn
 try{ const dc = localStorage.getItem(DRIVE_DIRTY_COUNT_KEY); if(dc) driveDirtyCount = parseInt(dc, 10) || 0; }catch(e){}
 try{ driveLibraryModifiedTime = localStorage.getItem(DRIVE_LIBRARY_MODIFIED_KEY) || null; }catch(e){}
 try{ driveLibraryChecksum = localStorage.getItem(DRIVE_LIBRARY_CHECKSUM_KEY) || null; }catch(e){}
+// Reuse a cached access token across reloads instead of always asking Google
+// again — only when it still has at least DRIVE_TOKEN_MIN_REMAINING_MS of
+// validity left; otherwise leave driveAccessToken null so the existing
+// auto-connect-on-load path (attemptAutoConnectDrive, a silent prompt:''
+// request) runs exactly as it did before this token was ever cached.
+try{
+  const savedToken = localStorage.getItem(DRIVE_TOKEN_KEY);
+  const savedExpiresAt = parseInt(localStorage.getItem(DRIVE_TOKEN_EXPIRES_KEY), 10);
+  if(savedToken && savedExpiresAt && (savedExpiresAt - Date.now()) >= DRIVE_TOKEN_MIN_REMAINING_MS){
+    driveAccessToken = savedToken;
+    driveTokenExpiresAt = savedExpiresAt;
+    scheduleDriveTokenRefresh(); // function declaration below, hoisted — safe to call here
+  }
+}catch(e){}
 
 function setDriveDirtyCount(n){
   driveDirtyCount = Math.max(0, n);
@@ -2448,6 +2478,7 @@ function initDriveTokenClient(){
   driveTokenClient = google.accounts.oauth2.initTokenClient({
     client_id: DRIVE_CLIENT_ID,
     scope: DRIVE_SCOPE,
+    login_hint: DRIVE_LOGIN_HINT, // go straight to this account — no account picker
     callback: (resp)=>{
       driveConnectInFlight = false; // release the lock — this request has resolved, one way or another
       const hadTokenAlready = !!driveAccessToken;
@@ -2478,7 +2509,15 @@ function initDriveTokenClient(){
       }
       driveAccessToken = resp.access_token;
       const expiresInSec = Number(resp.expires_in) || 3600;
-      driveTokenExpiresAt = Date.now() + expiresInSec*1000;
+      // expires_in minus a 2-minute safety margin, per the caching scheme below —
+      // this is the value both kept in memory and persisted to localStorage, so
+      // every "is it still valid" check (here, on reload, and the proactive
+      // refresh timer) uses the same conservative number.
+      driveTokenExpiresAt = Date.now() + Math.max(0, expiresInSec - 120)*1000;
+      try{
+        localStorage.setItem(DRIVE_TOKEN_KEY, driveAccessToken);
+        localStorage.setItem(DRIVE_TOKEN_EXPIRES_KEY, String(driveTokenExpiresAt));
+      }catch(e){}
       scheduleDriveTokenRefresh();
       updateSyncButton();
       pendingResolvers.forEach(resolve=> resolve(true));
@@ -2581,7 +2620,7 @@ function connectDrive(interactive){
   // even for someone who already approved this app. Google only shows
   // what's actually needed (nothing at all, a quick account confirmation,
   // or full consent for a genuine first-time) when no prompt is forced.
-  driveTokenClient.requestAccessToken(interactive ? {} : {prompt:''});
+  driveTokenClient.requestAccessToken(interactive ? {login_hint: DRIVE_LOGIN_HINT} : {prompt:'', login_hint: DRIVE_LOGIN_HINT});
 }
 
 /* The single click handler for the Sync button — its behavior depends
@@ -2651,6 +2690,12 @@ async function driveFetch(url, opts){
         if(refreshed) continue; // retry immediately with the new token, same attempt budget
       }
       driveAccessToken = null;
+      driveTokenExpiresAt = null;
+      clearDriveRefreshTimer();
+      try{
+        localStorage.removeItem(DRIVE_TOKEN_KEY);
+        localStorage.removeItem(DRIVE_TOKEN_EXPIRES_KEY);
+      }catch(e){}
       updateSyncButton();
       throw new Error('drive auth expired');
     }
