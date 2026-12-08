@@ -1118,6 +1118,7 @@
   .pdf-canvas-page-count{ margin-left:auto; font-size:12px; color:var(--ink-soft); font-family:'Inter',sans-serif; }
   .pdf-canvas-pages{ display:flex; flex-direction:column; align-items:center; gap:16px; padding:16px; background:var(--surface); }
   .pdf-page-canvas{ box-shadow:0 2px 10px rgba(0,0,0,0.15); max-width:100%; height:auto; background:#fff; }
+  .file-viewer-notice{ position:sticky; top:0; z-index:5; padding:8px 14px; font-size:12.5px; font-family:'Inter',sans-serif; background:var(--surface-deep); color:var(--ink); border-bottom:1px solid var(--line); }
   .file-viewer-doc{ font-family:'Inter',sans-serif; font-size:14px; line-height:1.65; color:var(--ink); padding:16px 20px; }
   .file-viewer-doc p{ margin:0 0 10px; }
   /* No width:100% here on purpose — a notation table's real columns (read from Word's own
@@ -10601,7 +10602,10 @@ async function renderPdfCanvasView(blob, body){
   const arrayBuffer = await blob.arrayBuffer();
   const doc = await pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) }).promise;
   let scale = 1.5; // 150% — a readable starting point for typical text-dense reference documents; 100% is a PDF's own native (often quite small) size
-  const dpr = window.devicePixelRatio || 1;
+  // Never render below 2x backing resolution, even on a 1x screen — a double underline's two
+  // thin strokes sit only ~1.5px apart at low zoom and merge into one line if drawn at 1x.
+  const dpr = Math.max(window.devicePixelRatio || 1, 2);
+  const MIN_SCALE = 0.75; // below this the two strokes of a double underline blur together even at 2x
 
   body.innerHTML = `
     <div class="pdf-canvas-toolbar">
@@ -10637,10 +10641,10 @@ async function renderPdfCanvasView(blob, body){
     canvases.forEach(c => pagesHost.appendChild(c));
     zoomLabel.textContent = Math.round(scale * 100) + '%';
     zoomInBtn.disabled = scale >= 3;
-    zoomOutBtn.disabled = scale <= 0.5;
+    zoomOutBtn.disabled = scale <= MIN_SCALE;
   }
   zoomInBtn.onclick = () => { scale = Math.min(scale + 0.25, 3); renderAllPages(); };
-  zoomOutBtn.onclick = () => { scale = Math.max(scale - 0.25, 0.5); renderAllPages(); };
+  zoomOutBtn.onclick = () => { scale = Math.max(scale - 0.25, MIN_SCALE); renderAllPages(); };
 
   await renderAllPages();
 }
@@ -10666,7 +10670,11 @@ async function openFileViewerModal(blob, filename, mimeType){
       }
     } else if(isDocx){
       const items = await readDocxDocumentInOrder(await blob.arrayBuffer());
-      body.innerHTML = `<div class="file-viewer-doc">${renderDocxItemsAsHtml(items) || '<p><i>(empty document)</i></p>'}</div>`;
+      // A browser can't export a .docx to PDF itself, so this stays an HTML conversion —
+      // which drops double underlines and can't reproduce Word's exact layout. Say so up
+      // front instead of silently showing a lossy copy; the original file is untouched
+      // in Drive, and a PDF of the same kriti is shown with full fidelity.
+      body.innerHTML = `<div class="file-viewer-notice">Simplified Word preview \u2014 double underlines and exact layout may not show. For an exact view, open the PDF version of this file.</div><div class="file-viewer-doc">${renderDocxItemsAsHtml(items) || '<p><i>(empty document)</i></p>'}</div>`;
     } else {
       body.innerHTML = `<div class="quota-text" style="padding:16px;">Preview isn\u2019t available for this file type. <a href="${URL.createObjectURL(blob)}" download="${escapeHtml(filename)}">Download it</a> instead.</div>`;
     }
