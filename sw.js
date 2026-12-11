@@ -45,7 +45,7 @@
    installed is forced onto this fixed one rather than continuing to run
    its own already-cached version of this very file. */
 
-const CACHE_VERSION = 'kriti-studio-v5';
+const CACHE_VERSION = 'kriti-studio-v6';
 const PRECACHE_URLS = [
   './',
   './index.html',

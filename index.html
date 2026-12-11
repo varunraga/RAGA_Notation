@@ -5590,11 +5590,18 @@ function knViolinNote(f1, when, dur, dest){
   const prev = knvVoices.get(dest);
   const hold = dur/0.9 + 0.01;            // sustain over the small gap left between notes, so they join in one bow
   const joined = !!(prev && prev.ctx===ctx && when >= prev.when + 0.02 && when <= prev.when + prev.hold + 0.005);
-  const run = joined ? prev.run + 1 : 0, bowChange = joined && run%2===0, endsPair = run%2===1;
+  // the same svara again (jhanti: S S, R R): a fresh bow stroke, so it is heard as two notes, not one long one
+  const repeat = joined && Math.abs(Math.log2(f1/prev.f[Math.min(prev.N-1, Math.max(0, Math.round((when-prev.when)*sr)))])) < 0.012;
+  const run = joined && !repeat ? prev.run + 1 : 0, bowChange = joined && run%2===0, endsPair = run%2===1;
   const rel = 0.16, len = hold + rel, N = Math.ceil(len*sr), y = new Float32Array(N);
   // where the previous note is at the join: its phase, pitch and bow level
   let phi = 0, fStart = f1, e0 = 0;
   if(joined){ const j = Math.min(prev.N-1, Math.max(0, Math.round((when-prev.when)*sr))); phi = prev.phi[j]; fStart = prev.f[j]; e0 = prev.env[j]; }
+  if(repeat){   // the bow eases off just before the change, then the new stroke starts from there
+    const lv = prev.g.gain, dip = 0.12, a = Math.max(prev.when, when - 0.06);
+    try{ lv.setValueAtTime(lv.value, a); lv.linearRampToValueAtTime(lv.value*dip, when); }catch(e){}
+    e0 = e0*dip;
+  }
   const r = knvRnd(Math.round(when*1000)), vdep = 9*Math.min(1, dur/0.55)*(0.8+0.4*r()), vStart = 0.16*Math.min(1, dur/0.5);
   const phiA = new Float64Array(N), fA = new Float32Array(N), envA = new Float32Array(N);
   const lp1 = Math.log2(f1), lp0 = Math.log2(fStart), gl = 0.05, att = joined ? 0.07 : 0.13;
@@ -5607,6 +5614,7 @@ function knViolinNote(f1, when, dur, dest){
     // bow: soft start (or a gentle bow change, or straight on), a small easing at the end of each pair, release after the note
     let e;
     if(t<att) e = joined ? (bowChange ? Math.min(e0,0.68) + (1-Math.min(e0,0.68))*Math.sin(Math.PI/2*t/att)**2 : e0 + (1-e0)*t/att) : Math.sin(Math.PI/2*t/att)**2;
+    if(repeat && t<att) e = e0 + (1-e0)*Math.sin(Math.PI/2*t/att)**2;
     else e = 1;
     if(endsPair && t>dur-0.04 && t<=hold) e *= 1 - 0.32*Math.min(1,(t-(dur-0.04))/0.04);
     if(t>hold){ const eh = endsPair ? 0.68 : 1, u = (t-hold)/rel; e = eh*(1-u)*(1-u); }
@@ -5641,7 +5649,7 @@ function knViolinNote(f1, when, dur, dest){
   src.connect(g); g.connect(dest); g.connect(knvRoom(ctx, dest));
   if(joined) try{ prev.src.stop(when); }catch(e){}
   src.start(when); src.onended = ()=>{ try{ g.disconnect(); }catch(e){} };
-  knvVoices.set(dest, {ctx, when, hold, N, run, phi:phiA, f:fA, env:envA, src});
+  knvVoices.set(dest, {ctx, when, hold, N, run, phi:phiA, f:fA, env:envA, src, g});
   knActive.add(src); src.addEventListener('ended', ()=>knActive.delete(src));
   window.knLastNote = {voice:'violin', hz:f1, when, dur};
 }
