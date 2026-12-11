@@ -45,13 +45,34 @@
    installed is forced onto this fixed one rather than continuing to run
    its own already-cached version of this very file. */
 
-const CACHE_VERSION = 'kriti-studio-v4';
+const CACHE_VERSION = 'kriti-studio-v5';
 const PRECACHE_URLS = [
   './',
   './index.html',
   './manifest.webmanifest',
   './icon-192x192.png',
   './icon-512x512.png',
+  // the Piano playback sound (Salamander Grand Piano, CC BY 3.0) — kept for offline use
+  './audio/piano-a2.mp3',
+  './audio/piano-a3.mp3',
+  './audio/piano-a4.mp3',
+  './audio/piano-a5.mp3',
+  './audio/piano-a6.mp3',
+  './audio/piano-c2.mp3',
+  './audio/piano-c3.mp3',
+  './audio/piano-c4.mp3',
+  './audio/piano-c5.mp3',
+  './audio/piano-c6.mp3',
+  './audio/piano-ds2.mp3',
+  './audio/piano-ds3.mp3',
+  './audio/piano-ds4.mp3',
+  './audio/piano-ds5.mp3',
+  './audio/piano-ds6.mp3',
+  './audio/piano-fs2.mp3',
+  './audio/piano-fs3.mp3',
+  './audio/piano-fs4.mp3',
+  './audio/piano-fs5.mp3',
+  './audio/piano-fs6.mp3',
 ];
 
 const NEVER_CACHE_HOSTS = ['accounts.google.com', 'www.googleapis.com'];
