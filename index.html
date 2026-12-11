@@ -1130,6 +1130,11 @@
      viewer, rather than forcing it to fit and losing readability. */
   .file-viewer-doc table{ border-collapse:collapse; margin:12px 0; font-family:'Courier Prime',monospace; font-size:13px; }
   .file-viewer-doc td{ border:none; padding:4px 8px; vertical-align:top; white-space:nowrap; }
+  /* Underlines in the Word preview: a little offset and thickness so a double underline's two
+     strokes stay visibly separate (and clearly different from a single one) at 13px. Same
+     text-decoration-style:double the editor preview uses for .ul-dbl. */
+  .file-viewer-doc u{ text-decoration-thickness:1.5px; text-underline-offset:3px; }
+  .file-viewer-doc u.ul-dbl{ text-decoration-style:double; }
   .my-files-list{ max-height:60vh; overflow-y:auto; }
   .my-file-row{
     display:flex; align-items:center; gap:10px; padding:10px 8px; border-radius:var(--radius-sm);
@@ -10541,7 +10546,9 @@ function runsToHtml(runs){
   return runs.map(r=>{
     let t = escapeHtml(r.text);
     if(r.bold) t = `<b>${t}</b>`;
-    if(r.underline) t = `<u>${t}</u>`;
+    // Level 2 = Word's double underline; level 1 = any other underline; 0 = plain.
+    if(r.underline === 2) t = `<u class="ul-dbl">${t}</u>`;
+    else if(r.underline) t = `<u>${t}</u>`;
     return t;
   }).join('');
 }
@@ -10670,11 +10677,11 @@ async function openFileViewerModal(blob, filename, mimeType){
       }
     } else if(isDocx){
       const items = await readDocxDocumentInOrder(await blob.arrayBuffer());
-      // A browser can't export a .docx to PDF itself, so this stays an HTML conversion —
-      // which drops double underlines and can't reproduce Word's exact layout. Say so up
-      // front instead of silently showing a lossy copy; the original file is untouched
-      // in Drive, and a PDF of the same kriti is shown with full fidelity.
-      body.innerHTML = `<div class="file-viewer-notice">Simplified Word preview \u2014 double underlines and exact layout may not show. For an exact view, open the PDF version of this file.</div><div class="file-viewer-doc">${renderDocxItemsAsHtml(items) || '<p><i>(empty document)</i></p>'}</div>`;
+      // A browser can't export a .docx to PDF itself, so this stays an HTML conversion that
+      // can't reproduce Word's exact layout. Say so up front instead of silently showing a
+      // lossy copy; the original file is untouched in Drive, and a PDF of the same kriti is
+      // shown with full fidelity. (Single/double underlines are kept per run — see runsToHtml.)
+      body.innerHTML = `<div class="file-viewer-notice">Simplified Word preview \u2014 layout may differ from the PDF. For an exact view, open the PDF version of this file.</div><div class="file-viewer-doc">${renderDocxItemsAsHtml(items) || '<p><i>(empty document)</i></p>'}</div>`;
     } else {
       body.innerHTML = `<div class="quota-text" style="padding:16px;">Preview isn\u2019t available for this file type. <a href="${URL.createObjectURL(blob)}" download="${escapeHtml(filename)}">Download it</a> instead.</div>`;
     }
