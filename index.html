@@ -10606,7 +10606,9 @@ function renderDocxItemsAsHtml(items){
    Rendered at scale × the screen's own device pixel ratio for crisp text on high-DPI
    displays, then displayed back down at the intended logical size — the standard technique
    for sharp canvas rendering regardless of screen density. */
+let pdfViewerResizeHandler = null; // the one active fit-on-resize listener, if a PDF is open
 async function renderPdfCanvasView(blob, body){
+  if(pdfViewerResizeHandler){ window.removeEventListener('resize', pdfViewerResizeHandler); pdfViewerResizeHandler = null; }
   if(window.pdfjsLib && !pdfjsLib.GlobalWorkerOptions.workerSrc){
     pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
   }
@@ -10616,13 +10618,17 @@ async function renderPdfCanvasView(blob, body){
   // on a phone, or for a wide landscape page, open fitted to the screen width instead.
   const firstPage = await doc.getPage(1);
   const basePageWidth = firstPage.getViewport({ scale: 1 }).width;
-  const availWidth = Math.max(200, body.clientWidth - 32);
-  let scale = Math.min(1.5, Math.max(0.25, Math.floor(availWidth / basePageWidth * 100) / 100));
+  const computeFitScale = () => {
+    const availWidth = Math.max(200, body.clientWidth - 32);
+    return Math.min(1.5, Math.max(0.25, Math.floor(availWidth / basePageWidth * 100) / 100));
+  };
+  let scale = computeFitScale();
+  let fittedForWidth = body.clientWidth;
   // Never render below 2x backing resolution, even on a 1x screen — a double underline's two
   // thin strokes sit only ~1.5px apart at low zoom and merge into one line if drawn at 1x.
   const dpr = Math.max(window.devicePixelRatio || 1, 2);
   // Zoom-out floor: 75%, or lower only when that's what fitting a wide page to a narrow screen needs.
-  const MIN_SCALE = Math.min(0.75, scale);
+  let MIN_SCALE = Math.min(0.75, scale);
 
   body.innerHTML = `
     <div class="pdf-canvas-toolbar">
@@ -10665,6 +10671,27 @@ async function renderPdfCanvasView(blob, body){
   zoomInBtn.onclick = () => { scale = Math.min(scale + 0.25, 3); renderAllPages(); };
   zoomOutBtn.onclick = () => { scale = Math.max(scale - 0.25, MIN_SCALE); renderAllPages(); };
 
+  // Refit when the viewer's width changes (phone rotated, window resized). Height-only changes
+  // (the phone browser's address bar sliding away) are ignored so the page doesn't re-render on
+  // every scroll. A refit resets any zoom the user had set. The listener removes itself once
+  // this viewer is closed or replaced.
+  let resizeTimer = null;
+  pdfViewerResizeHandler = () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if(!body.contains(pagesHost)){
+        window.removeEventListener('resize', pdfViewerResizeHandler); pdfViewerResizeHandler = null; return;
+      }
+      const w = body.clientWidth;
+      if(!w || Math.abs(w - fittedForWidth) < 8) return;
+      fittedForWidth = w;
+      scale = computeFitScale();
+      MIN_SCALE = Math.min(0.75, scale);
+      renderAllPages();
+    }, 250);
+  };
+  window.addEventListener('resize', pdfViewerResizeHandler);
+
   await renderAllPages();
 }
 async function openFileViewerModal(blob, filename, mimeType){
@@ -10705,6 +10732,7 @@ async function openFileViewerModal(blob, filename, mimeType){
 document.getElementById('closeFileViewerBtn').onclick = () => {
   document.getElementById('fileViewerOverlay').classList.remove('show');
   document.getElementById('fileViewerBody').innerHTML = '';
+  if(pdfViewerResizeHandler){ window.removeEventListener('resize', pdfViewerResizeHandler); pdfViewerResizeHandler = null; }
 };
 
 /* "Uploaded Files" — a full page (same pattern as Raga Directory), not a modal, so it has
