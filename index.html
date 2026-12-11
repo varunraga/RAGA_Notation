@@ -1116,8 +1116,12 @@
   .pdf-canvas-toolbar button:disabled{ opacity:0.4; cursor:not-allowed; }
   .pdf-canvas-zoom-label{ font-size:13px; font-weight:700; min-width:46px; text-align:center; font-family:'Inter',sans-serif; }
   .pdf-canvas-page-count{ margin-left:auto; font-size:12px; color:var(--ink-soft); font-family:'Inter',sans-serif; }
-  .pdf-canvas-pages{ display:flex; flex-direction:column; align-items:center; gap:16px; padding:16px; background:var(--surface); }
-  .pdf-page-canvas{ box-shadow:0 2px 10px rgba(0,0,0,0.15); max-width:100%; height:auto; background:#fff; }
+  .pdf-canvas-pages{ display:flex; flex-direction:column; align-items:flex-start; gap:16px; padding:16px; background:var(--surface); width:max-content; min-width:100%; box-sizing:border-box; }
+  /* Width is set inline per zoom level and the height follows from the canvas's own aspect ratio
+     (never forced separately, never clamped by max-width) so the page can't be squashed; zoomed
+     in past the screen width it scrolls sideways inside .file-viewer-body instead. margin:0 auto
+     centers a page narrower than the viewer, and collapses safely when it's wider. */
+  .pdf-page-canvas{ box-shadow:0 2px 10px rgba(0,0,0,0.15); height:auto; background:#fff; margin:0 auto; flex-shrink:0; }
   .file-viewer-notice{ position:sticky; top:0; z-index:5; padding:8px 14px; font-size:12.5px; font-family:'Inter',sans-serif; background:var(--surface-deep); color:var(--ink); border-bottom:1px solid var(--line); }
   .file-viewer-doc{ font-family:'Inter',sans-serif; font-size:14px; line-height:1.65; color:var(--ink); padding:16px 20px; }
   .file-viewer-doc p{ margin:0 0 10px; }
@@ -10608,11 +10612,17 @@ async function renderPdfCanvasView(blob, body){
   }
   const arrayBuffer = await blob.arrayBuffer();
   const doc = await pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) }).promise;
-  let scale = 1.5; // 150% — a readable starting point for typical text-dense reference documents; 100% is a PDF's own native (often quite small) size
+  // Start at 150% (a readable size for typical documents) but never wider than the viewer:
+  // on a phone, or for a wide landscape page, open fitted to the screen width instead.
+  const firstPage = await doc.getPage(1);
+  const basePageWidth = firstPage.getViewport({ scale: 1 }).width;
+  const availWidth = Math.max(200, body.clientWidth - 32);
+  let scale = Math.min(1.5, Math.max(0.25, Math.floor(availWidth / basePageWidth * 100) / 100));
   // Never render below 2x backing resolution, even on a 1x screen — a double underline's two
   // thin strokes sit only ~1.5px apart at low zoom and merge into one line if drawn at 1x.
   const dpr = Math.max(window.devicePixelRatio || 1, 2);
-  const MIN_SCALE = 0.75; // below this the two strokes of a double underline blur together even at 2x
+  // Zoom-out floor: 75%, or lower only when that's what fitting a wide page to a narrow screen needs.
+  const MIN_SCALE = Math.min(0.75, scale);
 
   body.innerHTML = `
     <div class="pdf-canvas-toolbar">
@@ -10634,13 +10644,15 @@ async function renderPdfCanvasView(blob, body){
     const canvases = [];
     for(let pageNum = 1; pageNum <= doc.numPages; pageNum++){
       const page = await doc.getPage(pageNum);
-      const viewport = page.getViewport({ scale: scale * dpr });
+      // Backing resolution: at least 2x, and at least 1 real pixel per PDF point, so thin strokes
+      // (a double underline's two lines) are still drawn as two lines when displayed small.
+      const backing = Math.max(dpr, Math.ceil(1 / scale));
+      const viewport = page.getViewport({ scale: scale * backing });
       const canvas = document.createElement('canvas');
       canvas.className = 'pdf-page-canvas';
       canvas.width = viewport.width;
       canvas.height = viewport.height;
-      canvas.style.width = (viewport.width / dpr) + 'px';
-      canvas.style.height = (viewport.height / dpr) + 'px';
+      canvas.style.width = (viewport.width / backing) + 'px'; // height follows from the aspect ratio
       await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
       canvases.push(canvas);
     }
