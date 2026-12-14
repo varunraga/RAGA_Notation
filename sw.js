@@ -45,7 +45,7 @@
    installed is forced onto this fixed one rather than continuing to run
    its own already-cached version of this very file. */
 
-const CACHE_VERSION = 'kriti-studio-v9';
+const CACHE_VERSION = 'kriti-studio-v10';
 const PRECACHE_URLS = [
   './',
   './index.html',
@@ -115,9 +115,15 @@ self.addEventListener('fetch', (event) => {
     || url.pathname.endsWith('/index.html')
     || url.pathname === new URL('./', self.registration.scope).pathname;
 
-  if (isAppShellDoc) {
+  // The manifest and the app icons are also network-first (and skip the browser's HTTP cache),
+  // so Chrome's installed-app update check always sees the current manifest and icon files and
+  // can offer the "review update" prompt. Serving them stale hid icon changes.
+  const isIdentityFile = url.pathname.endsWith('/manifest.webmanifest')
+    || /\/(maskable-)?icon-[^/]*\.png$/.test(url.pathname);
+
+  if (isAppShellDoc || isIdentityFile) {
     event.respondWith(
-      fetch(req)
+      fetch(req, isIdentityFile ? { cache: 'no-cache' } : undefined)
         .then((res) => {
           if (res && res.status === 200) {
             const copy = res.clone();
