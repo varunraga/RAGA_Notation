@@ -45,13 +45,13 @@
    installed is forced onto this fixed one rather than continuing to run
    its own already-cached version of this very file. */
 
-const CACHE_VERSION = 'kriti-studio-v8';
+const CACHE_VERSION = 'kriti-studio-v9';
 const PRECACHE_URLS = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './icon-192x192.png',
-  './icon-512x512.png',
+  './icon-192x192-v2.png',
+  './icon-512x512-v2.png',
   // the Piano playback sound (Salamander Grand Piano, CC BY 3.0) — kept for offline use
   './audio/piano-a2.mp3',
   './audio/piano-a3.mp3',
