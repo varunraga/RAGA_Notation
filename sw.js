@@ -45,7 +45,7 @@
    installed is forced onto this fixed one rather than continuing to run
    its own already-cached version of this very file. */
 
-const CACHE_VERSION = 'kriti-studio-v7';
+const CACHE_VERSION = 'kriti-studio-v8';
 const PRECACHE_URLS = [
   './',
   './index.html',
@@ -83,6 +83,11 @@ self.addEventListener('install', (event) => {
       .then((cache) => cache.addAll(PRECACHE_URLS))
       .then(() => self.skipWaiting())
   );
+});
+
+// The page's "Update now" button asks a waiting worker to take over immediately.
+self.addEventListener('message', (event) => {
+  if(event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {

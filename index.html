@@ -187,6 +187,13 @@
     .print-ready-page .keep-together{ page-break-inside:avoid; break-inside:avoid; }
     .print-ready-page .doc-heading{ page-break-after:avoid; break-after:avoid; }
   }
+  /* "New version ready" bar — sits above the whole app, themed with the app's own colour variables. */
+  .update-bar{ position:fixed; top:0; left:0; right:0; z-index:9999; display:none; align-items:center; justify-content:center; flex-wrap:wrap; gap:10px;
+    padding:9px 14px; background:var(--indigo-900); color:#fff; font-family:'Inter',sans-serif; font-size:13.5px; line-height:1.35; box-shadow:0 2px 10px rgba(0,0,0,0.25); }
+  .update-bar.show{ display:flex; }
+  .update-bar button{ font:inherit; font-weight:600; border-radius:var(--radius-sm); padding:5px 14px; cursor:pointer; border:1px solid rgba(255,255,255,0.7); background:transparent; color:#fff; }
+  .update-bar button.primary{ background:#fff; color:var(--indigo-900); border-color:#fff; }
+  body.has-update-bar{ padding-top:var(--update-bar-h,44px); }
   body{
     margin:0;
     background:var(--surface-light);
@@ -1284,6 +1291,11 @@
 </script>
 </head>
 <body>
+<div class="update-bar" id="updateBar" role="status" aria-live="polite">
+  <span>A new version of Kriti Notation Studio is ready.</span>
+  <button type="button" class="primary" id="updateNowBtn">Update now</button>
+  <button type="button" id="updateLaterBtn">Later</button>
+</div>
 <div class="app">
   <aside class="sidebar">
     <div class="brand">
@@ -11483,10 +11495,78 @@ function attemptAutoConnectDrive(retriesLeft){
 // GitHub Pages project subpath (e.g. username.github.io/kriti-notation-studio/).
 if('serviceWorker' in navigator){
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(err => {
+    navigator.serviceWorker.register('./sw.js').then((reg) => {
+      setupUpdateNotice(reg);
+    }).catch(err => {
       console.warn('Service worker registration failed:', err);
     });
   });
+}
+
+/* "A new version is ready" notice. A deploy is detected two ways:
+   1) sw.js itself changed  -> the browser installs the new worker ('updatefound').
+   2) only index.html changed (the usual case) -> sw.js is byte-identical so the browser sees
+      nothing; instead the page compares index.html's ETag/Last-Modified (a cheap HEAD request
+      the service worker doesn't intercept) against what it saw when this page loaded.
+   It never reloads by itself mid-edit — "Update now" reloads into the new version, and any
+   fresh launch of the app loads the new version automatically anyway (the shell is
+   network-first and a new worker activates immediately). "Later" hides the bar until the
+   next time a newer version is found or the app is reopened. */
+function setupUpdateNotice(reg){
+  const bar = document.getElementById('updateBar');
+  if(!bar) return;
+  const hadController = !!navigator.serviceWorker.controller;
+  let shown = false, dismissedFor = null;
+
+  function showBar(token){
+    if(shown || dismissedFor === token) return;
+    shown = true;
+    bar.classList.add('show');
+    document.body.classList.add('has-update-bar');
+    document.body.style.setProperty('--update-bar-h', bar.offsetHeight + 'px');
+  }
+  function hideBar(){
+    shown = false;
+    bar.classList.remove('show');
+    document.body.classList.remove('has-update-bar');
+  }
+  document.getElementById('updateNowBtn').onclick = () => {
+    hideBar();
+    if(reg.waiting) reg.waiting.postMessage({type:'SKIP_WAITING'});
+    window.location.reload();
+  };
+  document.getElementById('updateLaterBtn').onclick = () => { dismissedFor = lastToken; hideBar(); };
+
+  // (1) a new service worker was found/installed while this page was already controlled by an old one
+  let lastToken = 'sw';
+  if(reg.waiting && hadController) showBar('sw');
+  reg.addEventListener('updatefound', () => {
+    const nw = reg.installing;
+    if(!nw) return;
+    nw.addEventListener('statechange', () => {
+      if((nw.state === 'installed' || nw.state === 'activated') && hadController){ lastToken = 'sw'; showBar('sw'); }
+    });
+  });
+
+  // (2) index.html changed on the server since this page loaded
+  async function shellVersion(){
+    try{
+      const r = await fetch('./index.html', {method:'HEAD', cache:'no-store'});
+      if(!r.ok) return null;
+      return r.headers.get('etag') || r.headers.get('last-modified') || null;
+    }catch(e){ return null; } // offline etc. — just try again next time
+  }
+  let baseline = null;
+  shellVersion().then(v => { baseline = v; });
+  async function checkForUpdate(){
+    try{ reg.update(); }catch(e){}
+    const v = await shellVersion();
+    if(v && baseline && v !== baseline){ lastToken = v; showBar(v); }
+    else if(v && !baseline){ baseline = v; }
+  }
+  document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') checkForUpdate(); });
+  window.addEventListener('focus', checkForUpdate);
+  setInterval(() => { if(document.visibilityState === 'visible') checkForUpdate(); }, 10*60*1000);
 }
 </script>
 </body>
